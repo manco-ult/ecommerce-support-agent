@@ -1,0 +1,17 @@
+[project]
+name = "ecommerce-service-backend"
+version = "0.1.0"
+description = "Mock e-commerce support service for the ecommerce_assistant customer-service demo."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi[standard]>=0.135.3",
+    "sqlalchemy>=2.0.38",
+    "pymysql>=1.1.1",
+    "cryptography>=46.0.7",
+    "python-dotenv>=1.2.2",
+    "tzdata>=2026.6 ; sys_platform == 'win32'",
+]
+
+[tool.uv]
+package = false
