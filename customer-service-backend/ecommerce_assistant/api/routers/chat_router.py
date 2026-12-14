@@ -1,6 +1,14 @@
+import asyncio
+import json
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends
+from anyio import CancelScope
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
+
+from ecommerce_assistant.streaming import _events, publish
 
 from ecommerce_assistant.api.routers.dependencies import get_dialogue_service
 from ecommerce_assistant.api.schemas import ChatRequest, ChatResponse, ChatBotMessage, ChatObject, HistoryResponse, HistoryMessage
@@ -23,6 +31,57 @@ async def chat(
     # 3. 通过API接口将领域模型ProcessResult转换成响应数据ChatResponse
     chat_response: ChatResponse = _build_chat_response(process_result)
     return chat_response
+
+
+def _frame(event, data):
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@router.post("/api/chat/stream", response_class=StreamingResponse,
+             responses={200: {"content": {"text/event-stream": {}}}})
+async def stream_chat(chat_request: ChatRequest, dialogue_service: DialogueService = Depends(get_dialogue_service)):
+    has_text = bool((chat_request.text or "").strip())
+    if not chat_request.sender_id.strip() or has_text == (chat_request.object is not None):
+        raise HTTPException(422, "请提供用户标识，并选择发送文字或一张卡片。")
+    try:
+        message = _build_user_message(chat_request if has_text else chat_request.model_copy(update={"text": None}))
+    except ValidationError:
+        raise HTTPException(422, "请检查卡片信息。") from None
+
+    async def events():
+        queue = asyncio.Queue(maxsize=64)
+
+        async def process():
+            token = _events.set(queue)
+            try:
+                result = await dialogue_service.process_message(message)
+                await publish("done", **_build_chat_response(result).model_dump(mode="json"))
+            except Exception:
+                logging.getLogger(__name__).exception("chat stream failed, id=%s", message.message_id)
+                await publish("error", message="本轮处理失败，请刷新历史确认处理结果。")
+            finally:
+                _events.reset(token)
+
+        yield _frame("start", {"message_id": message.message_id})
+        task = asyncio.create_task(process())
+        try:
+            while True:
+                try:
+                    event, data = await asyncio.wait_for(queue.get(), timeout=10)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield _frame(event, {"message_id": message.message_id, **data})
+                if event in ("done", "error"):
+                    return
+        finally:
+            task.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(task, return_exceptions=True)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
 
 def _build_user_message(chat_request: ChatRequest) -> UserMessage:
     """

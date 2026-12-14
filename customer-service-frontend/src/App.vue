@@ -1,4 +1,5 @@
 ﻿<script setup>
+import { readChatStream } from './chatStream.js'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import assistantAvatar from './assets/assistant.png'
 import userProfileAvatar from './assets/userProfileAvatar.svg'
@@ -22,124 +23,6 @@ let currentAudio = null
 
 // Copy state
 const copyState = ref({})
-
-// ── Canvas 粒子背景系统 ──────────────────────────────────────────────
-const bgCanvas = ref(null)
-let animFrameId = null
-let bgParticles = []
-const BG_PARTICLE_COUNT = 80
-const BG_CONNECT_DIST = 150
-const BG_MOUSE_RADIUS = 180
-const bgMouse = { x: null, y: null }
-
-function createBgParticles(w, h) {
-  const palette = [
-    [13, 148, 136], [20, 184, 166], [245, 158, 11],
-    [217, 119, 6], [2, 132, 199], [56, 189, 248],
-  ]
-  bgParticles = Array.from({ length: BG_PARTICLE_COUNT }, () => {
-    const color = palette[Math.floor(Math.random() * palette.length)]
-    return {
-      x: Math.random() * w, y: Math.random() * h,
-      size: Math.random() * 2.5 + 1,
-      vx: (Math.random() - 0.5) * 0.35,
-      vy: (Math.random() - 0.5) * 0.35,
-      color, opacity: Math.random() * 0.45 + 0.12,
-      phase: Math.random() * Math.PI * 2,
-      pulse: Math.random() * 0.015 + 0.005,
-    }
-  })
-}
-
-function animateBg(ctx, w, h, time) {
-  ctx.clearRect(0, 0, w, h)
-
-  for (const p of bgParticles) {
-    p.x += p.vx + Math.sin(time * 0.001 + p.phase) * 0.25
-    p.y += p.vy + Math.cos(time * 0.001 + p.phase + 1) * 0.25
-
-    if (bgMouse.x !== null) {
-      const dx = p.x - bgMouse.x, dy = p.y - bgMouse.y
-      const dist = Math.hypot(dx, dy)
-      if (dist < BG_MOUSE_RADIUS) {
-        const force = (BG_MOUSE_RADIUS - dist) / BG_MOUSE_RADIUS
-        p.x += (dx / dist) * force * 0.7
-        p.y += (dy / dist) * force * 0.7
-      }
-    }
-
-    if (p.x < -20) p.x = w + 20; if (p.x > w + 20) p.x = -20
-    if (p.y < -20) p.y = h + 20; if (p.y > h + 20) p.y = -20
-  }
-
-  // 连线
-  ctx.lineWidth = 0.5
-  for (let i = 0; i < bgParticles.length; i++) {
-    for (let j = i + 1; j < bgParticles.length; j++) {
-      const dx = bgParticles[i].x - bgParticles[j].x
-      const dy = bgParticles[i].y - bgParticles[j].y
-      const dist = Math.hypot(dx, dy)
-      if (dist < BG_CONNECT_DIST) {
-        const alpha = (1 - dist / BG_CONNECT_DIST) * 0.1
-        ctx.strokeStyle = `rgba(13,148,136,${alpha})`
-        ctx.beginPath()
-        ctx.moveTo(bgParticles[i].x, bgParticles[i].y)
-        ctx.lineTo(bgParticles[j].x, bgParticles[j].y)
-        ctx.stroke()
-      }
-    }
-  }
-
-  // 粒子光晕
-  for (const p of bgParticles) {
-    const pulse = 1 + Math.sin(time * p.pulse + p.phase) * 0.25
-    const r = p.size * pulse
-    const [cr, cg, cb] = p.color
-
-    ctx.beginPath()
-    ctx.arc(p.x, p.y, r * 2.5, 0, Math.PI * 2)
-    ctx.fillStyle = `rgba(${cr},${cg},${cb},${p.opacity * 0.08})`
-    ctx.fill()
-
-    ctx.beginPath()
-    ctx.arc(p.x, p.y, r, 0, Math.PI * 2)
-    ctx.fillStyle = `rgba(${cr},${cg},${cb},${p.opacity * 0.7})`
-    ctx.fill()
-  }
-}
-
-function initBg() {
-  const canvas = bgCanvas.value
-  if (!canvas) return
-  const ctx = canvas.getContext('2d')
-
-  const resize = () => {
-    canvas.width = window.innerWidth
-    canvas.height = window.innerHeight
-    createBgParticles(canvas.width, canvas.height)
-  }
-  resize()
-  window.addEventListener('resize', resize)
-
-  const onMouseMove = (e) => { bgMouse.x = e.clientX; bgMouse.y = e.clientY }
-  const onMouseLeave = () => { bgMouse.x = null; bgMouse.y = null }
-  document.addEventListener('mousemove', onMouseMove)
-  document.addEventListener('mouseleave', onMouseLeave)
-
-  const loop = (time) => {
-    animateBg(ctx, canvas.width, canvas.height, time)
-    animFrameId = requestAnimationFrame(loop)
-  }
-  animFrameId = requestAnimationFrame(loop)
-
-  canvas._cleanup = () => {
-    cancelAnimationFrame(animFrameId)
-    window.removeEventListener('resize', resize)
-    document.removeEventListener('mousemove', onMouseMove)
-    document.removeEventListener('mouseleave', onMouseLeave)
-  }
-}
-// ── 粒子背景系统结束 ──────────────────────────────────────────────────
 
 // 客服数字人配置
 const customerService = {
@@ -211,7 +94,11 @@ const turns = computed(() => {
   return result
 })
 
-const chatEndpoint = computed(() => '/api/chat')
+const streamLabel = ref('')
+const partialText = ref('')
+const streamBubble = ref(null)
+let activeChat
+let historyVersion = 0
 const chatHistoryEndpoint = computed(
   () => `/api/chat/history?sender_id=${encodeURIComponent(senderId.value.trim())}`
 )
@@ -298,9 +185,10 @@ async function scrollToBottom() {
 }
 
 watch(
-  () => messages.value.length,
+  [() => messages.value.length, partialText, isSending],
   async () => {
     await scrollToBottom()
+    if (streamBubble.value) streamBubble.value.scrollTop = streamBubble.value.scrollHeight
   }
 )
 
@@ -418,6 +306,7 @@ async function fetchSidebarData() {
 }
 
 async function fetchChatHistory() {
+  const version = ++historyVersion
   const currentSenderId = senderId.value.trim()
   if (!currentSenderId) {
     messages.value = []
@@ -430,11 +319,11 @@ async function fetchChatHistory() {
     if (!response.ok) {
       throw new Error(data.detail || '加载历史消息失败。')
     }
-    if (currentSenderId === senderId.value.trim()) {
+    if (version === historyVersion && currentSenderId === senderId.value.trim()) {
       setHistoryMessages(Array.isArray(data?.messages) ? data.messages : [])
     }
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '加载历史消息失败。'
+    if (version === historyVersion) errorMessage.value = error.message || '加载历史消息失败。'
   }
 }
 
@@ -445,29 +334,33 @@ async function sendPayload(payload) {
 
   errorMessage.value = ''
   isSending.value = true
-
+  historyVersion++
+  const controller = new AbortController()
+  activeChat = controller
+  streamLabel.value = '正在连接客服'
+  partialText.value = ''
   try {
-    const response = await fetch(chatEndpoint.value, {
+    const response = await fetch('/api/chat/stream', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        sender_id: senderId.value.trim(),
-        ...payload,
-      }),
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      signal: controller.signal,
+      body: JSON.stringify({ sender_id: senderId.value.trim(), ...payload }),
     })
-
-    const data = await response.json()
-    if (!response.ok) {
-      throw new Error(data.detail || '请求失败。')
-    }
-
-    appendBotMessages(data.messages ?? [])
+    const data = await readChatStream(response, (event, update) => {
+      if (activeChat !== controller) return
+      if (event === 'progress') streamLabel.value = update.label
+      if (event === 'reply_start' && partialText.value) partialText.value += '\n'
+      if (event === 'delta') partialText.value += update.text
+    })
+    if (activeChat === controller) appendBotMessages(data.messages)
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '请求失败。'
+    if (!controller.signal.aborted) errorMessage.value = error.message || '请求失败。'
   } finally {
-    isSending.value = false
+    if (activeChat === controller) {
+      activeChat = null
+      isSending.value = false
+      partialText.value = ''
+    }
   }
 }
 
@@ -549,6 +442,9 @@ watch(
       return
     }
 
+    activeChat?.abort()
+    activeChat = null
+    isSending.value = false
     resetConversation()
     if (!value) {
       orders.value = []
@@ -560,12 +456,11 @@ watch(
 )
 
 onMounted(async () => {
-  initBg()
   await Promise.all([fetchSidebarData(), fetchChatHistory()])
 })
 
 onUnmounted(() => {
-  if (bgCanvas.value?._cleanup) bgCanvas.value._cleanup()
+  activeChat?.abort()
 })
 
 async function playTts(botMsg) {
@@ -612,7 +507,6 @@ async function copyBotText(botMsg) {
 
 <template>
   <div class="app-shell">
-    <canvas ref="bgCanvas" class="bg-canvas"></canvas>
     <div class="workspace">
       <div class="chat-card">
         <header class="chat-header">
@@ -630,7 +524,7 @@ async function copyBotText(botMsg) {
                 </div>
               </div>
             </div>
-            <button type="button" class="clear-button" title="清空对话" @click="resetConversation">
+            <button type="button" class="clear-button" :disabled="isSending" title="清空对话" @click="resetConversation">
               <span>🔄</span>
               <span>新对话</span>
             </button>
@@ -818,15 +712,15 @@ async function copyBotText(botMsg) {
           </template>
         </section>
 
-        <div v-if="isSending" class="typing-indicator">
+        <div v-if="isSending" class="typing-indicator" role="status">
           <div class="typing-avatar">
             <img :src="customerService.avatar" class="avatar-small" :alt="customerService.name" />
           </div>
-          <div class="typing-bubble">
-            <span class="typing-dots">
+          <div ref="streamBubble" class="typing-bubble">
+            <span v-if="!partialText" class="typing-dots">
               <span></span><span></span><span></span>
             </span>
-            <span class="typing-label">{{ customerService.name }}正在输入...</span>
+            <span class="typing-label">{{ partialText || streamLabel }}</span>
           </div>
         </div>
 
@@ -957,7 +851,6 @@ async function copyBotText(botMsg) {
   --color-bg-deep: #070a14;
   --color-bg-mid: #0c1024;
   --color-bg-surface: #11162b;
-  /* Dark frosted glass — emerges from background, doesn't sit on top */
   --color-surface: rgba(14, 16, 30, 0.78);
   --color-surface-hover: rgba(20, 22, 38, 0.86);
   --color-surface-dim: rgba(14, 16, 30, 0.60);
@@ -1037,72 +930,11 @@ async function copyBotText(botMsg) {
   padding: 24px;
   position: relative;
   overflow: hidden;
-  background: linear-gradient(165deg, #070a14 0%, #0c1024 25%, #0a0f1f 50%, #0c1024 75%, #080d1c 100%);
-  background-size: 400% 400%;
-  animation: bgShift 24s ease-in-out infinite;
+  background:
+    radial-gradient(circle at top left, rgba(13, 148, 136, 0.16), transparent 32%),
+    radial-gradient(circle at bottom right, rgba(217, 119, 6, 0.10), transparent 30%),
+    linear-gradient(165deg, #070a14, #0c1024 50%, #080d1c);
 }
-/* Subtle grain texture overlay */
-.app-shell::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.028;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-
-.bg-canvas {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-}
-
-.app-shell::after {
-  content: "";
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-}
-/* Teal orb — top left */
-.app-shell::after {
-  width: 820px; height: 820px;
-  background: radial-gradient(circle, rgba(13, 148, 136, 0.18) 0%, rgba(20, 184, 166, 0.06) 35%, transparent 70%);
-  top: -320px; left: -280px;
-  animation: orb1 20s ease-in-out infinite;
-}
-/* Amber orb — bottom right */
-.workspace::before {
-  content: "";
-  position: fixed;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-  width: 640px; height: 640px;
-  background: radial-gradient(circle, rgba(217, 119, 6, 0.13) 0%, rgba(245, 158, 11, 0.05) 40%, transparent 70%);
-  bottom: -280px; right: -220px;
-  animation: orb2 24s ease-in-out infinite;
-}
-
-@keyframes bgShift {
-  0%, 100% { background-position: 0% 0%; }
-  25% { background-position: 100% 0%; }
-  50% { background-position: 100% 100%; }
-  75% { background-position: 0% 100%; }
-}
-@keyframes orb1 {
-  0%, 100% { transform: translate(0, 0) scale(1); }
-  33% { transform: translate(140px, 90px) scale(1.22); }
-  66% { transform: translate(-50px, 150px) scale(0.82); }
-}
-@keyframes orb2 {
-  0%, 100% { transform: translate(0, 0) scale(1); }
-  33% { transform: translate(-110px, -70px) scale(1.18); }
-  66% { transform: translate(70px, -130px) scale(0.88); }
-}
-
 .workspace {
   width: min(1760px, 100%);
   margin: 0 auto;
@@ -1118,8 +950,6 @@ async function copyBotText(botMsg) {
   min-height: calc(100vh - 48px);
   height: calc(100vh - 48px);
   background: var(--color-surface);
-  backdrop-filter: blur(32px) saturate(1.2);
-  -webkit-backdrop-filter: blur(32px) saturate(1.2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   overflow: hidden;
@@ -1230,7 +1060,6 @@ async function copyBotText(botMsg) {
   background: var(--color-success);
   border: 3px solid #ffffff;
   border-radius: 50%;
-  animation: pulse 2s infinite;
 }
 
 .service-details {
@@ -1462,18 +1291,6 @@ async function copyBotText(botMsg) {
   background: var(--color-success);
   border: 2px solid #ffffff;
   border-radius: 50%;
-  animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.65;
-    transform: scale(1.12);
-  }
 }
 
 .agent-info {
@@ -1636,7 +1453,6 @@ async function copyBotText(botMsg) {
   background: var(--color-success);
   border: 3px solid var(--color-bg-mid);
   border-radius: 50%;
-  animation: pulse 2s infinite;
   box-shadow: 0 0 16px rgba(52, 211, 153, 0.4);
 }
 .welcome-greeting {
@@ -1715,6 +1531,9 @@ async function copyBotText(botMsg) {
   box-shadow: 0 0 12px rgba(52, 211, 153, 0.25);
 }
 .typing-bubble {
+  min-width: 0;
+  max-height: 28vh;
+  overflow-y: auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1743,6 +1562,9 @@ async function copyBotText(botMsg) {
   30% { transform: translateY(-8px); opacity: 1; }
 }
 .typing-label {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--color-text-muted);
 }

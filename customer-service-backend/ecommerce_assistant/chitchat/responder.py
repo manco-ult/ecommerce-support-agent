@@ -1,3 +1,4 @@
+from ecommerce_assistant.streaming import reply_text
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
 
@@ -20,7 +21,7 @@ class ChitChatResponder:
         prompt = PromptTemplate.from_template(template=prompt_text, template_format="jinja2")
 
         chain = prompt | llm | StrOutputParser()
-        response = await chain.ainvoke({
+        response = await reply_text(chain, {
             "history": history,
             "user_message": user_message
         })

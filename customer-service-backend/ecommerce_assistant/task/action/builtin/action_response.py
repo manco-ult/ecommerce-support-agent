@@ -1,6 +1,7 @@
 from typing import Any
 
 from jinja2 import Template
+from ecommerce_assistant.streaming import reply_text
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
 
@@ -77,7 +78,7 @@ class ActionResponse(Action):
         history = HistoryBuilder.build(state.current_session().turns)
         # 4. 获取user_message
         user_message = HistoryBuilder.render_user_message(state.pending_turn.user_message)
-        bot_message = await chain.ainvoke({
+        bot_message = await reply_text(chain, {
             "history": history,
             "user_message": user_message,
             "current_response": rendered_text

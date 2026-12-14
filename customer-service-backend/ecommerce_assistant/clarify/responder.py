@@ -1,4 +1,5 @@
 from click import prompt
+from ecommerce_assistant.streaming import reply_text
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
 
@@ -30,7 +31,7 @@ class ClarifyResponder:
         # 创建执行链
         chain = prompt_template | llm | StrOutputParser()
         # 调用模型生成重写的回复内容
-        rewritten = await chain.ainvoke({
+        rewritten = await reply_text(chain, {
             "user_message": user_message_str,
             "history": history_str,
             "focused_object": focused_object_str,

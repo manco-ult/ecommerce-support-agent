@@ -1,4 +1,5 @@
 # ecommerce_assistant/task/flow/executor.py
+from ecommerce_assistant.streaming import publish
 from ecommerce_assistant.domain.contexts import CollectedSystemContext
 from ecommerce_assistant.domain.messages import BotMessage
 from ecommerce_assistant.domain.state import DialogueState
@@ -34,6 +35,10 @@ class FlowExecutor:
             else:
 
                 # 3. 执行action，更新槽位信息、组装message，然后进入下一轮循环
+                if action_call.action_name == "action_response":
+                    await publish("progress", stage="respond", label="正在整理业务回复")
+                else:
+                    await publish("progress", stage="action", label="正在执行业务步骤")
                 action_result: ActionResult = await action_runner.run(action_call, state)
                 state.set_slots(action_result.slot_updates)
                 messages.extend(action_result.messages)

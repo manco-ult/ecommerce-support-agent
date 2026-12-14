@@ -1,5 +1,7 @@
 import time
 
+from ecommerce_assistant.streaming import publish
+
 from ecommerce_assistant.chitchat.handler import ChitChatHandler
 from ecommerce_assistant.clarify.responder import ClarifyResponder
 from ecommerce_assistant.domain.messages import BotMessage, UserMessage, ProcessResult, MessageType
@@ -47,6 +49,7 @@ class DialogueEngine:
             messages = await self._handle_text_message(dialogue_state)
         else:
             # 3.2 else 处理对象消息
+            await publish("progress", stage="card", label="正在读取卡片")
             dialogue_state.set_focused_object(user_message.object)
             messages = await self._handle_object_message(user_message, dialogue_state)
 
@@ -103,6 +106,7 @@ class DialogueEngine:
     async def _handle_text_message(self, dialogue_state: DialogueState):
 
         # 使用TurnPlanner理解用户意图（LLM）,并生成本轮对话的计划
+        await publish("progress", stage="planning", label="正在理解你的问题")
         turn_plan: TurnPlan = await self.turn_planner.predict(
             dialogue_state,
             self.task_handler.flows,
@@ -117,21 +121,25 @@ class DialogueEngine:
 
         # 判断validated的校验结果
         if not validated.valid:
+            await publish("progress", stage="clarify", label="正在确认你的需求")
             return await self.clarify_responder.respond(dialogue_state, validated.reason)
 
 
         # 根据意图识别的结果执行对应的业务逻辑或者对无效意图做澄清处理
         if turn_plan.task is not None:
+            await publish("progress", stage="task", label="正在处理业务流程")
             # 执行流程
             return await self.task_handler.handle(
                 commands = turn_plan.task.commands,
                 state = dialogue_state
             )
         elif turn_plan.knowledge is not None:
+            await publish("progress", stage="knowledge", label="正在查询知识服务")
             # 知识检索
             return await self.knowledge_handler.handle(intents=turn_plan.knowledge.intents, state=dialogue_state)
         else:
             # 闲聊
+            await publish("progress", stage="chitchat", label="正在组织回复")
             return await self.chitchat_handler.handle(state=dialogue_state)
 
     async def _handle_object_message(self, message: UserMessage, state: DialogueState):

@@ -5,7 +5,15 @@
 - `customer-service-frontend/` 是交互页面。
 - `customer-service-backend/` 保存会话状态，执行对话计划并调用知识查询 API。
 - `ecommerce-service-backend/` 提供演示商品、订单、物流和售后接口。
-- 知识查询服务在配套仓库 `ecommerce-knowledge-rag`。将两个仓库克隆到同级目录时，可以从这里访问 [RAG 启动说明](../ecommerce-knowledge-rag/README.md)。
+- 知识查询服务在配套仓库 `ecommerce-knowledge-rag`。参见 [RAG 启动说明](https://github.com/manco-ult/ecommerce-knowledge-rag#本地启动)。
+
+## 客服界面
+
+![电商客服首页，左侧为对话和快捷入口，右侧为可发送的空气炸锅商品卡片](docs/images/agent.png)
+
+在右侧选择商品并发送卡片，再问“这个怎么清洗？”。客服会结合当前商品和会话记录查询手册。图中使用本地演示数据，账号和商品列表可能与下方初始化脚本不同。
+
+前端通过 `POST /api/chat/stream` 接收 SSE 事件。闲聊会逐段显示回复，业务办理和知识查询会显示当前阶段。会话保存完成后，页面用 `done` 中的完整消息替换临时内容。需要一次性获取 JSON 的客户端仍可使用 `POST /api/chat`。
 
 ## 本地启动
 
